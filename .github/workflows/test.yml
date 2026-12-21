@@ -1,0 +1,16 @@
+name: Storage checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  storage:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test
+      - run: make sanitize
+      - run: make benchmark KEYS=100

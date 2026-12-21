@@ -1,0 +1,100 @@
+"""Exercise the compiled CLI, including process death without a destructor."""
+
+import os
+from pathlib import Path
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+
+BINARY = str(Path(sys.argv.pop(1)).resolve())
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="kiln-cli-")
+        self.addCleanup(self.temp.cleanup)
+        self.db = str(Path(self.temp.name) / "db")
+
+    def run_cli(self, *args):
+        return subprocess.run(
+            [BINARY, "--db", self.db, *args], capture_output=True, text=True, timeout=10
+        )
+
+    def start_shell(self):
+        child = subprocess.Popen(
+            [BINARY, "--db", self.db, "shell"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, bufsize=1,
+        )
+        self.addCleanup(self.close_child, child)
+        return child
+
+    @staticmethod
+    def close_child(child):
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=5)
+        for stream in (child.stdin, child.stdout, child.stderr):
+            stream.close()
+
+    def exchange(self, child, command):
+        child.stdin.write(command + "\n")
+        child.stdin.flush()
+        ready, _, _ = select.select([child.stdout], [], [], 10)
+        self.assertTrue(ready, "shell did not acknowledge within 10 seconds")
+        return child.stdout.readline()
+
+    def test_round_trip_exit_codes_and_quoting(self):
+        self.assertEqual(self.run_cli("get", "missing").returncode, 2)
+        self.assertEqual(self.run_cli("put", "a key", 'a "quoted" value').stdout, "OK\n")
+        self.assertEqual(self.run_cli("get", "a key").stdout, 'a "quoted" value\n')
+        self.assertEqual(self.run_cli("delete", "a key").returncode, 0)
+        self.assertEqual(self.run_cli("delete", "a key").returncode, 2)
+        self.assertEqual(self.run_cli("put", "", "bad").returncode, 1)
+        self.assertEqual(self.run_cli("unknown").returncode, 1)
+
+    def test_shell_quotes_errors_and_empty_values(self):
+        result = subprocess.run(
+            [BINARY, "--db", self.db, "shell"],
+            input='put "a key" "a value"\nget "a key"\nput empty ""\n'
+                  'put bad "unterminated\nget empty\nscan "a "\nquit\n',
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, 'OK\na value\nOK\n\n"a key" "a value"\n')
+        self.assertIn("unterminated", result.stderr)
+
+    def test_acknowledged_writes_survive_sigkill(self):
+        # Keep one process open; kill it immediately after an observed acknowledgement.
+        for epoch in range(3):
+            child = self.start_shell()
+            for i in range(8):
+                self.assertEqual(self.exchange(child, f"put epoch:{epoch}:{i} persisted"), "OK\n")
+            if epoch == 1:
+                self.assertEqual(self.exchange(child, "delete epoch:0:0"), "OK\n")
+                self.assertEqual(self.exchange(child, "compact"), "OK\n")
+            os.kill(child.pid, signal.SIGKILL)
+            self.assertEqual(child.wait(timeout=5), -signal.SIGKILL)
+            self.assertEqual(self.run_cli("get", f"epoch:{epoch}:7").stdout, "persisted\n")
+        self.assertEqual(self.run_cli("get", "epoch:0:0").returncode, 2)
+        self.assertIn("keys: 23\n", self.run_cli("stats").stdout)
+
+    def test_process_lock_survives_compaction(self):
+        child = self.start_shell()
+        self.assertEqual(self.exchange(child, "put held value"), "OK\n")
+        for command in ("get", "compact"):
+            args = (command, "held") if command == "get" else (command,)
+            result = self.run_cli(*args)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("lock", result.stderr)
+        self.assertEqual(self.exchange(child, "compact"), "OK\n")
+        self.assertEqual(self.run_cli("get", "held").returncode, 1)
+        self.close_child(child)
+        self.assertEqual(self.run_cli("get", "held").stdout, "value\n")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

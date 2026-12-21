@@ -1,0 +1,60 @@
+# Storage engine lab
+
+These exercises accompany an AI-assisted implementation. Predict the observable result before running each experiment.
+
+## 1. Trace a record by hand — 45 minutes
+
+```sh
+make
+./build/kiln --db ./data put a hello
+hexdump -C ./data/data.log
+```
+
+Use the format table in `ARCHITECTURE.md` to find the header, operation byte, key length, key, and value. Predict the log size before running `stats`. Overwrite `a`, delete it, reopen, and explain why neither old record can simply be ignored during replay.
+
+Checkpoint: explain which information is persisted, which information is rebuilt, and why empty values differ from missing keys.
+
+## 2. Break the ordering in a disposable copy — 1 hour
+
+Move the acknowledgement before synchronization in a separate experiment, then examine why a process-kill test can still pass: the operating system can retain dirty pages after a process dies. Explain what additional fault model is needed to evaluate power-loss durability. Restore the original order.
+
+Checkpoint: explain why passing `SIGKILL` tests does not establish power-loss safety, and why an unacknowledged write may appear after recovery.
+
+## 3. Own the recovery tests — 1–2 hours
+
+Read `all_truncated_tails` and `corrupt_records_fail_closed` in `tests/store_test.cpp`. Add a three-record fixture, corrupt its middle record, and verify that open reports an error without discarding later bytes. Add a torn tombstone fixture and predict whether the key should survive.
+
+Checkpoint: explain how the header checksum prevents a corrupted length field from masquerading as an ordinary incomplete append.
+
+## 4. Build a measured benchmark — 2–3 hours
+
+Extend `scripts/benchmark.cpp` with additional workloads and fixed seeds. Use one long-lived Store instance; invoking the CLI once per operation primarily measures process launch and recovery.
+
+Measure new-key puts, repeated updates to a small key set, successful and missing gets, reopen time, and compaction time/bytes reclaimed. Report dataset size, key/value sizes, warm versus cold cache, compiler flags, OS, and whether synchronization is enabled. Start with 1,000 operations because per-write flushes can be slow. Do not silently disable synchronization to improve throughput.
+
+Checkpoint: explain why p50 and p99 latency tell different stories, and why a fast buffered-write result cannot be compared directly with a synchronized-write result.
+
+## 5. Implement one substantial extension — 1–2 weekends
+
+Choose one, write its correctness contract first, then implement and verify it:
+
+| Extension | Engineering question | Required evidence |
+| --- | --- | --- |
+| Deterministic I/O fault injection | What happens after a short write, disk-full error, failed sync, or failed rename? | Fail each boundary and compare recovered state with the documented allowed outcomes |
+| Atomic write batches | How does replay distinguish a fully committed batch from its prefix? | Every truncation boundary preserves either all or none of a batch |
+| Segmented logs | How do reads and recovery identify a value across multiple files? | Recovery and compaction tests across rotation boundaries and interrupted metadata updates |
+| Compare-and-swap | How do you support an atomic read-modify-write operation? | Contending threads cannot overwrite a value after its expected version changed |
+
+The crash harness kills the process at seven boundaries. Extend coverage to failed system calls by introducing a narrow file-I/O interface. Make the fake implementation choose exactly which call fails.
+
+## What you should be able to explain
+
+- Why an append-only file can act as both database and recovery log.
+- Why a process lock and a thread mutex solve different problems.
+- Why locking the log file itself is insufficient when compaction replaces it.
+- Why a synchronized temporary file still needs rename and directory synchronization.
+- What the last write can mean when synchronization returns an error.
+- Which tradeoff changes if keys no longer fit in memory.
+- Which guarantees you actually tested and which remain assumptions.
+
+Keep an experiment journal with failing commands, fixes, and measured results. A precise account of a failure you investigated is stronger interview material than an unmeasured throughput claim.
