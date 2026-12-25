@@ -6,9 +6,11 @@ Kiln keeps keys and offsets in an ordered in-memory index. Reads share a lock. M
 
 **Recovery experiment** — All 2,100 injected process crashes preserved the acknowledged map across seven internal compaction boundaries. [Reproduce the experiment and latency benchmark](BENCHMARK.md).
 
+**SQLite comparison** — [Four paired rounds](BENCHMARK.md#sqlite-comparison) measured write and read latency and verified every value after reopening. SQLite led on write and read-hit throughput. Kiln answered missing keys faster in this local workload.
+
 ## Run
 
-Requires a C++17 compiler, Make, and macOS or Linux. Python 3 is used only for the demo and integration tests. No packages, API keys, or services. The GitHub Actions workflow targets Linux and macOS.
+Requires a C++17 compiler, Make, and macOS or Linux. Python 3 is used only for the demo and integration tests. The optional SQLite comparison also needs SQLite development headers and the library. The GitHub Actions workflow targets Linux and macOS.
 
 ```sh
 git clone https://github.com/deionchaudhary1/kiln.git
@@ -49,6 +51,7 @@ This is a single-log, Bitcask-inspired design, with an ordered index rather than
 make test       # C++ engine suite plus subprocess CLI integration tests
 make crash-test # 2,100 process terminations and reference-map checks
 make benchmark  # 1,000 keys with synchronized writes
+make compare    # optional paired runs against SQLite
 make sanitize   # same engine suite under AddressSanitizer + UndefinedBehaviorSanitizer
 ```
 

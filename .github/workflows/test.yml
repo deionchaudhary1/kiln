@@ -14,3 +14,4 @@ jobs:
       - run: make test
       - run: make sanitize
       - run: make benchmark KEYS=100
+      - run: make compare-test

@@ -32,3 +32,35 @@ Run `make benchmark` or choose a size from 100 to 1,000,000 with `make benchmark
 The [benchmark](scripts/benchmark.cpp) uses a single thread and one long-lived store for all four phases. Keys are 12 bytes and values are 128 bytes. Inserts use sequential keys, overwrites cycle over 100 keys, and random reads use seed 2026. Successful reads verify the expected value. Misses stop at the in-memory index. The OS cache stays warm. Timings include API overhead and read validation. The throughput loop also includes two clock reads and sample collection per operation, which matters for fast misses.
 
 Reopening the 2,000-record log took 3.91 ms. Compaction took 5.16 ms and reduced 322,000 bytes to 161,000 bytes. Every value was checked after compaction. These are single-run observations on a small dataset. Device timing, larger datasets and concurrent workloads may give very different results.
+
+## SQLite comparison
+
+SQLite had higher throughput for writes and successful reads on this machine. Kiln answered misses faster because it can stop at its in-memory key index. A successful Kiln read fetches the record and checks its checksum. The write gap warrants a separate investigation of time spent waiting for synchronization.
+
+| Operation | Engine | Ops/s | p50 (µs) | p99 (µs) |
+|---|---|---:|---:|---:|
+| Insert | Kiln | 259 | 3,973.13 | 6,035.46 |
+| Insert | SQLite | 3,571 | 242.15 | 800.94 |
+| Overwrite | Kiln | 268 | 3,819.15 | 6,005.62 |
+| Overwrite | SQLite | 3,138 | 249.56 | 712.13 |
+| Read hit | Kiln | 236,528 | 1.813 | 10.917 |
+| Read hit | SQLite | 548,311 | 1.438 | 16.896 |
+| Read miss | Kiln | 6,321,809 | 0.105 | 0.167 |
+| Read miss | SQLite | 706,656 | 1.292 | 2.083 |
+
+Each column reports the median of four per-round measurements on arm64 macOS 15.6.1, Apple Clang 17 with -O2 and SQLite 3.43.2. [Raw CSV](benchmarks/macos.csv) · [Reopen checks and file sizes](benchmarks/macos.log) · [Comparison driver](scripts/compare.cpp)
+
+### Run it
+
+The optional comparison needs the SQLite 3 development headers and library. Run from the project root.
+
+```sh
+make compare-test
+make -s compare KEYS=1000 ROUNDS=4 > build/results.csv 2> build/checks.log
+```
+
+The driver accepts 100 to 100,000 keys and 1 to 20 rounds. Each pair uses fresh directories, and the first engine alternates. One thread runs four phases of 1,000 operations each in the recorded run. Sequential inserts use 12-byte keys and 128-byte values. Overwrites cycle over 100 keys, changing the payload every time. Both engines receive the same precomputed random hit sequence (seed 2026) and sequential absent keys. Reads use warm caches and include value checks. The same clock and sample collection overhead applies to both, which matters for short operations.
+
+Kiln uses its normal fsync and macOS F_FULLFSYNC path. SQLite uses a WITHOUT ROWID table, prepared statements, WAL, synchronous=FULL, fullfsync=ON and one autocommit upsert per write. The harness checks the SQLite settings. These settings align transaction boundaries but cannot establish equivalent hardware flush behavior or power-loss guarantees.
+
+Opening, closing and verification are outside the timers. All eight reopens returned exactly the expected key count and values. After close the files totaled 322,000 bytes for Kiln and 212,992 for SQLite in each round. Kiln retains old versions until compaction. SQLite can checkpoint on close. These file lengths exclude transient space and filesystem allocation overhead. A small single-threaded run cannot predict performance on different hardware or under concurrent load.

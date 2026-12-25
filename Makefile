@@ -38,8 +38,20 @@ clean:
 
 .PHONY: benchmark
 KEYS ?= 1000
-build/benchmark: src/store.cpp scripts/benchmark.cpp include/kiln/store.hpp | build
+build/benchmark: src/store.cpp scripts/benchmark.cpp scripts/benchmark_support.hpp include/kiln/store.hpp | build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) src/store.cpp scripts/benchmark.cpp -o $@
 
 benchmark: build/benchmark
 	./build/benchmark $(KEYS)
+
+.PHONY: compare
+ROUNDS ?= 2
+build/compare: src/store.cpp scripts/compare.cpp scripts/benchmark_support.hpp include/kiln/store.hpp | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) src/store.cpp scripts/compare.cpp -lsqlite3 -o $@
+
+compare: build/compare
+	./build/compare $(KEYS) $(ROUNDS)
+
+.PHONY: compare-test
+compare-test: build/compare
+	python3 tests/compare_test.py
