@@ -12,6 +12,7 @@ void usage() {
     std::cout << "Kiln — a local log-structured key-value store\n\n"
               << "Usage: kiln --db DIRECTORY COMMAND [ARGUMENTS]\n\n"
               << "  put KEY VALUE   Persist a value (empty values allowed)\n"
+              << "  put-many KEY VALUE [KEY VALUE ...]   Persist one atomic batch\n"
               << "  get KEY         Print a value; exit 2 if missing\n"
               << "  delete KEY      Persist a deletion; exit 2 if missing\n"
               << "  scan [PREFIX]   Print sorted, quoted key/value pairs\n"
@@ -25,6 +26,11 @@ int execute(kiln::Store& store, const std::vector<std::string>& args) {
     const auto& command = args[0];
     if (command == "put" && args.size() == 3) {
         store.put(args[1], args[2]); std::cout << "OK\n";
+    } else if (command == "put-many" && args.size() >= 3 && args.size() % 2 == 1) {
+        std::vector<std::pair<std::string, std::string>> pairs;
+        for (std::size_t i = 1; i < args.size(); i += 2) pairs.emplace_back(args[i], args[i+1]);
+        store.put_many(pairs);
+        std::cout << "OK\n";
     } else if (command == "get" && args.size() == 2) {
         const auto value = store.get(args[1]);
         if (!value) { std::cout << "NOT FOUND\n"; return 2; }

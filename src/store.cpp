@@ -20,6 +20,7 @@ static inline void compaction_boundary(const char*) noexcept {}
 #endif
 namespace {
 constexpr std::uint32_t max_payload = 16 * 1024 * 1024;
+constexpr std::size_t max_batch = 4096;
 constexpr std::size_t header_size = 16;
 constexpr unsigned char put_op = 1;
 constexpr unsigned char delete_op = 2;
@@ -94,6 +95,13 @@ std::uint32_t u32(const std::string& data, std::size_t offset) {
     return result;
 }
 
+std::string frame(std::string record, const std::string& body) {
+    add_u32(record, static_cast<std::uint32_t>(body.size()));
+    add_u32(record, crc32(body));
+    add_u32(record, crc32(record));
+    return record + body;
+}
+
 std::string encode(unsigned char operation, const std::string& key, const std::string& value) {
     if (key.empty()) throw std::invalid_argument("keys cannot be empty");
     if (key.size() > max_payload - 5 || value.size() > max_payload - 5 - key.size())
@@ -102,11 +110,7 @@ std::string encode(unsigned char operation, const std::string& key, const std::s
     add_u32(body, static_cast<std::uint32_t>(key.size()));
     body += key;
     body += value;
-    std::string record = "KLN1";
-    add_u32(record, static_cast<std::uint32_t>(body.size()));
-    add_u32(record, crc32(body));
-    add_u32(record, crc32(record));
-    return record + body;
+    return frame("KLN1", body);
 }
 
 [[noreturn]] void corrupt(std::uint64_t offset, const std::string& reason) {
@@ -153,6 +157,22 @@ void Store::check_healthy() const {
     if (poisoned_) throw std::runtime_error("store requires reopening after an I/O failure; last write outcome may be unknown");
 }
 
+void Store::replay_record(std::uint64_t offset, const std::string& body, bool put_only) {
+    const auto length = static_cast<std::uint32_t>(body.size());
+    const auto operation = static_cast<unsigned char>(body[0]);
+    const auto key_size = u32(body, 1);
+    if (key_size == 0 || key_size > length - 5) corrupt(offset, "invalid key length");
+    const auto key = body.substr(5, key_size);
+    const auto value_size = length - 5 - key_size;
+    if (operation == put_op) {
+        index_[key] = Entry{offset + header_size + 5 + key_size, value_size,
+                            static_cast<std::uint32_t>(header_size + length)};
+    } else if (!put_only && operation == delete_op && value_size == 0) {
+        index_.erase(key);
+    } else { corrupt(offset, "invalid operation"); }
+    ++records_;
+}
+
 void Store::recover() {
     struct stat info{};
     if (::fstat(data_fd_, &info) < 0) io_error("stat data log");
@@ -161,26 +181,37 @@ void Store::recover() {
     while (offset < size) {
         if (size - offset < header_size) break;
         const auto header = read_at(data_fd_, header_size, offset);
-        if (header.substr(0, 4) != "KLN1" || u32(header, 12) != crc32(header.substr(0, 12)))
+        const bool batch = header.substr(0, 4) == "KLB1";
+        if ((!batch && header.substr(0, 4) != "KLN1") || u32(header, 12) != crc32(header.substr(0, 12)))
             corrupt(offset, "invalid header or header checksum");
         const auto length = u32(header, 4);
-        if (length < 6 || length > max_payload) corrupt(offset, "invalid payload length");
+        if (length < (batch ? header_size + 6 : 6) || length > max_payload) corrupt(offset, "invalid payload length");
         if (size - offset - header_size < length) break;
         const auto body = read_at(data_fd_, length, offset + header_size);
         if (crc32(body) != u32(header, 8)) corrupt(offset, "payload checksum mismatch");
-        const auto operation = static_cast<unsigned char>(body[0]);
-        const auto key_size = u32(body, 1);
-        if (key_size == 0 || key_size > length - 5) corrupt(offset, "invalid key length");
-        const auto key = body.substr(5, key_size);
-        const auto value_size = length - 5 - key_size;
-        if (operation == put_op) {
-            index_[key] = Entry{offset + header_size + 5 + key_size, value_size,
-                                static_cast<std::uint32_t>(header_size + length)};
-        } else if (operation == delete_op && value_size == 0) {
-            index_.erase(key);
-        } else { corrupt(offset, "invalid operation"); }
+        if (!batch) {
+            replay_record(offset, body, false);
+        } else {
+            // Only inspect members after the complete outer frame passed its CRC.
+            // A malformed member is corruption, never a repairable torn tail.
+            std::size_t pos = 0, count = 0;
+            while (pos < length) {
+                const auto member = offset + header_size + pos;
+                if (++count > max_batch || length - pos < header_size)
+                    corrupt(member, "invalid batch member");
+                const auto inner = body.substr(pos, header_size);
+                if (inner.substr(0, 4) != "KLN1" || u32(inner, 12) != crc32(inner.substr(0, 12)))
+                    corrupt(member, "invalid batch member header");
+                pos += header_size;
+                const auto n = u32(inner, 4);
+                if (n < 6 || n > length - pos) corrupt(member, "invalid batch member length");
+                const auto payload = body.substr(pos, n);
+                if (crc32(payload) != u32(inner, 8)) corrupt(member, "batch member checksum mismatch");
+                replay_record(member, payload, true);
+                pos += n;
+            }
+        }
         offset += header_size + length;
-        ++records_;
     }
     recovered_tail_bytes_ = size - offset;
     if (recovered_tail_bytes_ != 0) {
@@ -190,17 +221,44 @@ void Store::recover() {
     log_bytes_ = offset;
 }
 
-Store::Entry Store::append(unsigned char operation, const std::string& key, const std::string& value) {
-    const auto record = encode(operation, key, value);
+void Store::persist(const std::string& bytes, std::size_t records) {
     try {
-        write_at(data_fd_, record, log_bytes_);
+        write_at(data_fd_, bytes, log_bytes_);
         sync_file(data_fd_);
     } catch (...) { poisoned_ = true; throw; }
-    Entry entry{log_bytes_ + header_size + 5 + key.size(), static_cast<std::uint32_t>(value.size()),
-                static_cast<std::uint32_t>(record.size())};
-    log_bytes_ += record.size();
-    ++records_;
+    log_bytes_ += bytes.size();
+    records_ += records;
+}
+
+Store::Entry Store::append(unsigned char operation, const std::string& key, const std::string& value) {
+    const auto record = encode(operation, key, value);
+    const Entry entry{log_bytes_ + header_size + 5 + key.size(), static_cast<std::uint32_t>(value.size()),
+                      static_cast<std::uint32_t>(record.size())};
+    persist(record, 1);
     return entry;
+}
+
+void Store::put_many(const std::vector<std::pair<std::string, std::string>>& pairs) {
+    std::unique_lock guard(mutex_);
+    check_healthy();
+    if (pairs.empty() || pairs.size() > max_batch)
+        throw std::invalid_argument("batch requires 1 to 4096 pairs");
+    std::string body;
+    std::vector<Entry> entries;
+    entries.reserve(pairs.size());
+    for (const auto& [key, value] : pairs) {
+        const auto record = encode(put_op, key, value);
+        if (record.size() > max_payload - body.size())
+            throw std::invalid_argument("batch exceeds the 16 MiB encoded limit");
+        const auto offset = log_bytes_ + header_size + body.size();
+        entries.push_back({offset + header_size + 5 + key.size(), static_cast<std::uint32_t>(value.size()),
+                           static_cast<std::uint32_t>(record.size())});
+        body += record;
+    }
+    persist(frame("KLB1", body), pairs.size());
+    try {
+        for (std::size_t i = 0; i < pairs.size(); ++i) index_[pairs[i].first] = entries[i];
+    } catch (...) { poisoned_ = true; throw; }
 }
 
 void Store::put(const std::string& key, const std::string& value) {

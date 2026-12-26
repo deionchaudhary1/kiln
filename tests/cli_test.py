@@ -4,7 +4,9 @@ import os
 from pathlib import Path
 import select
 import signal
+import struct
 import subprocess
+import zlib
 import sys
 import tempfile
 import unittest
@@ -81,6 +83,37 @@ class CliTests(unittest.TestCase):
             self.assertEqual(self.run_cli("get", f"epoch:{epoch}:7").stdout, "persisted\n")
         self.assertEqual(self.run_cli("get", "epoch:0:0").returncode, 2)
         self.assertIn("keys: 23\n", self.run_cli("stats").stdout)
+
+    def test_corrupt_member_in_complete_batch_is_never_repaired(self):
+        def frame(magic, body):
+            prefix = struct.pack("<4sII", magic, len(body), zlib.crc32(body))
+            return prefix + struct.pack("<I", zlib.crc32(prefix)) + body
+
+        self.assertEqual(self.run_cli("put", "anchor", "safe").returncode, 0)
+        log = Path(self.db) / "data.log"
+        anchor = log.read_bytes()
+        member = frame(b"KLN1", struct.pack("<BI", 1, 1) + b"kv")
+        tombstone = frame(b"KLN1", struct.pack("<BI", 2, 1) + b"k")
+        for bad in (b"?", member[:-1], member[:-1]+b"x", tombstone,
+                    frame(b"KLB1", member), member * 4096):
+            with self.subTest(size=len(bad)):
+                damaged = anchor + frame(b"KLB1", member + bad)
+                log.write_bytes(damaged)
+                result = self.run_cli("scan")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("corrupt log", result.stderr)
+                self.assertEqual(log.read_bytes(), damaged)
+
+    def test_batch_survives_kill_after_one_acknowledgement(self):
+        self.assertEqual(self.run_cli("put-many", "a", "wrong", "orphan").returncode, 1)
+        self.assertEqual(self.run_cli("put-many", "a", "wrong", "", "bad").returncode, 1)
+        self.assertEqual(self.run_cli("get", "a").returncode, 2)
+        child = self.start_shell()
+        self.assertEqual(self.exchange(child, 'put-many a first "b key" "" a last'), "OK\n")
+        child.kill()
+        self.assertEqual(child.wait(timeout=5), -signal.SIGKILL)
+        self.assertEqual(self.run_cli("scan").stdout, '"a" "last"\n"b key" ""\n')
+        self.assertIn("records: 3\n", self.run_cli("stats").stdout)
 
     def test_process_lock_survives_compaction(self):
         child = self.start_shell()

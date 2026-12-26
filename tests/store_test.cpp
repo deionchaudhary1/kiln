@@ -290,8 +290,107 @@ void readers_during_replacement() {
     CHECK(store.get("live") == a);
 }
 
+void batch_validation_and_reopen() {
+    Temp temp;
+    const std::string key("a\0b", 3), value("a\0c", 3);
+    {
+        kiln::Store store(temp.db());
+        store.put("old", "before");
+        const auto before = store.stats();
+        throws([&] { store.put_many({}); }, "4096");
+        throws([&] { store.put_many({{"old", "wrong"}, {"", "bad"}}); }, "empty");
+        throws([&] { store.put_many(std::vector<std::pair<std::string, std::string>>(4097, {"k", "v"})); }, "4096");
+        const std::string block(8192, 'z');
+        throws([&] {
+            store.put_many(std::vector<std::pair<std::string, std::string>>(2048, {"k", block}));
+        }, "encoded limit");
+        CHECK(store.get("old") == "before");
+        CHECK(fs::file_size(temp.db() / "data.log") == before.log_bytes);
+        store.put_many({{key, value}, {"old", "first"}, {"blank", ""}, {"old", "last"}});
+        CHECK(store.get("old") == "last");
+        CHECK(store.get(key) == value);
+        CHECK(store.stats().records == 5);
+    }
+    {
+        kiln::Store store(temp.db());
+        CHECK(store.get("old") == "last");
+        CHECK(store.get(key) == value);
+        CHECK(store.get("blank") == "");
+        CHECK(store.stats().records == 5);
+        CHECK(store.erase("blank"));
+        store.put_many({{"old", "next"}});
+        store.compact();
+        CHECK(store.stats().log_bytes == store.stats().live_bytes);
+        CHECK(store.stats().records == 2);
+    }
+    kiln::Store reopened(temp.db());
+    CHECK(!reopened.get("blank"));
+    CHECK(reopened.get("old") == "next");
+    CHECK(reopened.get(key) == value);
+}
+
+void batch_tears_and_corruption() {
+    Temp temp;
+    const auto log = temp.db() / "data.log";
+    std::size_t base;
+    {
+        kiln::Store store(temp.db());
+        store.put("a", "old");
+        base = store.stats().log_bytes;
+        store.put_many({{"a", "new"}, {"b", "second"}, {"c", "third"}});
+    }
+    const auto full = bytes(log);
+    CHECK(full.substr(base, 4) == "KLB1");
+    for (std::size_t pos = base; pos < full.size(); ++pos) {
+        write_bytes(log, full.substr(0, pos));
+        {
+            kiln::Store store(temp.db());
+            CHECK(store.stats().recovered_tail_bytes == pos - base);
+            CHECK(store.stats().records == 1);
+            CHECK(store.get("a") == "old");
+            CHECK(!store.get("b") && !store.get("c"));
+        }
+        CHECK(bytes(log) == full.substr(0, base));
+        auto damaged = full;
+        damaged[pos] ^= 1;
+        write_bytes(log, damaged);
+        throws([&] { kiln::Store store(temp.db()); }, "corrupt log");
+        CHECK(bytes(log) == damaged);
+    }
+    write_bytes(log, full);
+    kiln::Store store(temp.db());
+    CHECK(store.get("a") == "new" && store.get("b") == "second" && store.get("c") == "third");
+}
+
+void batch_reader_visibility() {
+    Temp temp;
+    kiln::Store store(temp.db());
+    store.put_many({{"a", "0"}, {"b", "0"}});
+    std::atomic<bool> failed{false}, ready{false};
+    std::thread reader([&] {
+        ready = true;
+        try {
+            for (int i = 0; i < 1000; ++i) {
+                const auto rows = store.scan();
+                if (rows.size() != 2 || rows[0].second != rows[1].second) failed = true;
+            }
+        } catch (...) { failed = true; }
+    });
+    while (!ready) std::this_thread::yield();
+    try {
+        for (int i = 1; i <= 20; ++i)
+            store.put_many({{"a", std::to_string(i)}, {"b", std::to_string(i)}});
+    } catch (...) { failed = true; }
+    reader.join();
+    CHECK(!failed);
+    CHECK(store.get("a") == "20");
+}
+
 int main() {
     const std::vector<std::pair<std::string, std::function<void()>>> tests{
+        {"batch validation, binary values, replay and compaction", batch_validation_and_reopen},
+        {"all batch truncations and byte flips", batch_tears_and_corruption},
+        {"batch visibility during concurrent scans", batch_reader_visibility},
         {"mutations and reopen", mutations_and_reopen},
         {"binary values and validation", binary_and_validation},
         {"sorted prefix scans", sorted_prefix},

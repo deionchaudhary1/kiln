@@ -64,3 +64,15 @@ The driver accepts 100 to 100,000 keys and 1 to 20 rounds. Each pair uses fresh 
 Kiln uses its normal fsync and macOS F_FULLFSYNC path. SQLite uses a WITHOUT ROWID table, prepared statements, WAL, synchronous=FULL, fullfsync=ON and one autocommit upsert per write. The harness checks the SQLite settings. These settings align transaction boundaries but cannot establish equivalent hardware flush behavior or power-loss guarantees.
 
 Opening, closing and verification are outside the timers. All eight reopens returned exactly the expected key count and values. After close the files totaled 322,000 bytes for Kiln and 212,992 for SQLite in each round. Kiln retains old versions until compaction. SQLite can checkpoint on close. These file lengths exclude transient space and filesystem allocation overhead. A small single-threaded run cannot predict performance on different hardware or under concurrent load.
+
+## Atomic batch throughput
+
+Run `make batch-benchmark`. The [driver](scripts/batch_benchmark.cpp) inserts the same 512 distinct 12-byte keys with 128-byte values for each configuration. It rotates the order across three rounds, starts each measurement with an empty store, and checks all keys, values, counts and file lengths after reopening. The timer includes encoding, writes, synchronization and index updates. Group preparation, startup, closing and verification are outside the timer.
+
+| Keys per call | Acknowledgements | Median keys/s | Median of mean call times | Log bytes |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 512 | 266 | 3.76 ms | 82,432 |
+| 8 | 64 | 2,041 | 3.92 ms | 83,456 |
+| 64 | 8 | 17,090 | 3.74 ms | 82,560 |
+
+[Raw results](benchmarks/batch-macos.csv) from one arm64 macOS machine with synchronization enabled. Single puts use the ordinary API. Each batch pays for one synchronization sequence and a 16-byte outer header. The 64-key case ranged from 11,945 to 17,202 keys/s with just eight calls per round. Callers must have enough writes ready to group together. The benchmark omits any wait to fill batches, so the throughput gain does not establish lower request latency. These measurements use different transaction boundaries from the SQLite comparison.

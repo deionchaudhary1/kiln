@@ -55,3 +55,10 @@ compare: build/compare
 .PHONY: compare-test
 compare-test: build/compare
 	python3 tests/compare_test.py
+
+.PHONY: batch-benchmark
+build/batch_benchmark: src/store.cpp scripts/batch_benchmark.cpp scripts/benchmark_support.hpp include/kiln/store.hpp | build
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) src/store.cpp scripts/batch_benchmark.cpp -o $@
+
+batch-benchmark: build/batch_benchmark
+	./build/batch_benchmark

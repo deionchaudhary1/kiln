@@ -41,7 +41,7 @@ Choose one, write its correctness contract first, then implement and verify it:
 | Extension | Engineering question | Required evidence |
 | --- | --- | --- |
 | Deterministic I/O fault injection | What happens after a short write, disk-full error, failed sync, or failed rename? | Fail each boundary and compare recovered state with the documented allowed outcomes |
-| Atomic write batches | How does replay distinguish a fully committed batch from its prefix? | Every truncation boundary preserves either all or none of a batch |
+| Mixed put and delete batches | How should repeated keys and tombstones interact during replay? | Compare the final map and every torn prefix against a reference transaction |
 | Segmented logs | How do reads and recovery identify a value across multiple files? | Recovery and compaction tests across rotation boundaries and interrupted metadata updates |
 | Compare-and-swap | How do you support an atomic read-modify-write operation? | Contending threads cannot overwrite a value after its expected version changed |
 

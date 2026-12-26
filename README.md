@@ -33,6 +33,17 @@ Use a persistent database:
 
 In the shell, use double quotes for spaces or empty values. `quit` or EOF exits. The database directory is created automatically; its parent directory must already exist. A missing key returns exit code 2, errors return 1, and successful commands return 0. Shell errors are printed and the shell continues.
 
+## Atomic batch puts
+
+```sh
+./build/kiln --db ./data put-many user:1 Ada user:2 Lin user:3 Jo
+./build/kiln --db ./data scan user:
+```
+
+The C++ API accepts `store.put_many({{"a", "first"}, {"b", "second"}})`. One acknowledgement covers the entire batch. An interrupted final batch rolls back as a unit if its frame is incomplete. A complete corrupt frame stops recovery. Later entries win on repeated keys. Use 1 to 4,096 pairs with up to 16 MiB of encoded members. Single-key operations retain the original format. **Older binaries cannot open logs containing batch frames.**
+
+[Batch measurements](BENCHMARK.md#atomic-batch-throughput) compare the same 512 keys at three group sizes.
+
 ## What is implemented
 
 - Append-only binary log with independent CRC32 checksums for headers and payloads. Headers include a format version and bounded lengths.
@@ -43,7 +54,7 @@ In the shell, use double quotes for spaces or empty values. `quit` or EOF exits.
 - A separate process lock that survives log replacement, and a shared mutex allowing simultaneous readers within one instance.
 - A store enters a failed state after uncertain mutation I/O and requires reopening. A failed write may have persisted; retry semantics matter.
 
-This is a single-log, Bitcask-inspired design, with an ordered index rather than a hash table. It is not an LSM tree. Startup replays the log; all live keys must fit in memory. Compaction pauses other operations. There are no transactions, replication, snapshots, or network server.
+This is a single-log, Bitcask-inspired design, with an ordered index rather than a hash table. It is not an LSM tree. Startup replays the log; all live keys must fit in memory. Compaction pauses other operations. Transactions spanning multiple calls, replication, snapshots and a network server are outside the current design.
 
 ## Verification
 
@@ -51,6 +62,7 @@ This is a single-log, Bitcask-inspired design, with an ordered index rather than
 make test       # C++ engine suite plus subprocess CLI integration tests
 make crash-test # 2,100 process terminations and reference-map checks
 make benchmark  # 1,000 keys with synchronized writes
+make batch-benchmark  # single puts and atomic batches of 8 and 64
 make compare    # optional paired runs against SQLite
 make sanitize   # same engine suite under AddressSanitizer + UndefinedBehaviorSanitizer
 ```

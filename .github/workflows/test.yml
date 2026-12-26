@@ -15,3 +15,4 @@ jobs:
       - run: make sanitize
       - run: make benchmark KEYS=100
       - run: make compare-test
+      - run: make batch-benchmark
