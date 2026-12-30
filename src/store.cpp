@@ -307,6 +307,28 @@ std::vector<std::pair<std::string, std::string>> Store::scan(const std::string& 
     return rows;
 }
 
+ScanPage Store::scan_page(const std::string& prefix, std::size_t limit,
+                          const std::optional<std::string>& after) const {
+    if (!limit || limit > 4096) throw std::invalid_argument("page limit must be 1 to 4096");
+    if (after && after->compare(0, prefix.size(), prefix) != 0)
+        throw std::invalid_argument("cursor must start with the requested prefix");
+    std::shared_lock guard(mutex_);
+    check_healthy();
+    ScanPage page;
+    std::size_t remaining = max_payload; // Every valid key/value pair fits an empty page.
+    auto it = after ? index_.upper_bound(*after) : index_.lower_bound(prefix);
+    for (; it != index_.end() && it->first.compare(0, prefix.size(), prefix) == 0; ++it) {
+        const auto bytes = it->first.size() + it->second.value_size;
+        if (page.rows.size() == limit || bytes > remaining) {
+            page.next = page.rows.back().first;
+            break;
+        }
+        page.rows.emplace_back(it->first, read_value(it->second));
+        remaining -= bytes;
+    }
+    return page;
+}
+
 Stats Store::stats() const {
     std::shared_lock guard(mutex_);
     check_healthy();

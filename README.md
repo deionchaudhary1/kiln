@@ -82,3 +82,16 @@ Process termination and synthetic torn records are tested. Sudden power loss and
 | `tests/cli_test.py` | Actual process death and ownership checks |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Format, invariants, tradeoffs, failure boundaries |
 | [LEARNING.md](LEARNING.md) | Guided experiments and extensions to implement yourself |
+
+## Read a large prefix in pages
+
+`scan-page LIMIT [PREFIX [AFTER]]` returns up to 4,096 rows and 16 MiB of key
+and value bytes per call. Use the quoted key after `NEXT` as the exclusive
+cursor on the next call with the same prefix. Use an empty prefix for all keys.
+No NEXT line means the prefix is exhausted. The original scan command is unchanged.
+
+The C++ API returns `ScanPage{rows, next}` from `store.scan_page(prefix, limit, after)`.
+Each page holds a shared lock only while reading it. A cursor survives deletes,
+reopen and compaction. Later inserts behind it are skipped and later keys can
+change. Use a single scan when you need one consistent view. The byte limit
+excludes container overhead and the cursor. Try the [hands-on lab](LEARNING.md#lab-resume-a-prefix-scan-after-compaction-20-minutes).

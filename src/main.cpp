@@ -1,6 +1,7 @@
 #include "kiln/store.hpp"
 
 #include <cctype>
+#include <charconv>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -16,6 +17,7 @@ void usage() {
               << "  get KEY         Print a value; exit 2 if missing\n"
               << "  delete KEY      Persist a deletion; exit 2 if missing\n"
               << "  scan [PREFIX]   Print sorted, quoted key/value pairs\n"
+              << "  scan-page LIMIT [PREFIX [AFTER]]   Read 1-4096 rows, up to 16 MiB\n"
               << "  stats           Show log size and reclaimable bytes\n"
               << "  compact         Rewrite only live records\n"
               << "  shell           Read commands, with quoted arguments, until quit or EOF\n";
@@ -41,6 +43,17 @@ int execute(kiln::Store& store, const std::vector<std::string>& args) {
     } else if (command == "scan" && args.size() <= 2) {
         for (const auto& item : store.scan(args.size() == 2 ? args[1] : ""))
             std::cout << std::quoted(item.first) << ' ' << std::quoted(item.second) << '\n';
+    } else if (command == "scan-page" && args.size() >= 2 && args.size() <= 4) {
+        std::size_t limit = 0;
+        const auto end = args[1].data() + args[1].size();
+        const auto parsed = std::from_chars(args[1].data(), end, limit);
+        if (parsed.ec != std::errc{} || parsed.ptr != end)
+            throw std::invalid_argument("expected an integer page limit");
+        const auto page = store.scan_page(args.size() >= 3 ? args[2] : "", limit,
+            args.size() == 4 ? std::optional<std::string>(args[3]) : std::nullopt);
+        for (const auto& item : page.rows)
+            std::cout << std::quoted(item.first) << ' ' << std::quoted(item.second) << '\n';
+        if (page.next) std::cout << "NEXT " << std::quoted(*page.next) << '\n';
     } else if (command == "stats" && args.size() == 1) {
         const auto stats = store.stats();
         std::cout << "keys: " << stats.keys << "\nrecords: " << stats.records

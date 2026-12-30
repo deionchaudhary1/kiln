@@ -11,6 +11,12 @@
 
 namespace kiln {
 
+struct ScanPage {
+    std::vector<std::pair<std::string, std::string>> rows;
+    // Resume strictly after this key. No snapshot is held between pages.
+    std::optional<std::string> next;
+};
+
 struct Stats {
     std::uint64_t keys;
     std::uint64_t log_bytes;
@@ -35,6 +41,8 @@ public:
     std::optional<std::string> get(const std::string& key) const;
     bool erase(const std::string& key);
     std::vector<std::pair<std::string, std::string>> scan(const std::string& prefix = "") const;
+    ScanPage scan_page(const std::string& prefix, std::size_t limit,
+                       const std::optional<std::string>& after = std::nullopt) const;
     Stats stats() const;
     void compact();
 

@@ -58,3 +58,26 @@ The crash harness kills the process at seven boundaries. Extend coverage to fail
 - Which guarantees you actually tested and which remain assumptions.
 
 Keep an experiment journal with failing commands, fixes, and measured results. A precise account of a failure you investigated is stronger interview material than an unmeasured throughput claim.
+
+## Lab: resume a prefix scan after compaction (20 minutes)
+
+Predict the second page before you run the last command. Use a fresh temporary store.
+
+```sh
+work=$(mktemp -d)
+./build/kiln --db "$work" put-many p1 one p2 two p4 four q1 other
+./build/kiln --db "$work" scan-page 2 p
+./build/kiln --db "$work" delete p2
+./build/kiln --db "$work" put-many p0 zero p3 three
+./build/kiln --db "$work" compact
+./build/kiln --db "$work" scan-page 2 p p2
+```
+
+The first page ends with NEXT "p2". The second returns p3 and p4 with no cursor.
+Trace `upper_bound` in `Store::scan_page`. Why does the deleted key still work?
+Why is p0 absent? Draw the old and new offsets to see why a disk offset would fail here.
+
+Change the page size to one. Compare against `scan p` on an unchanged store.
+Then read `paged_scan` in the engine tests. Explain why two 8 MiB values need
+two pages even with a limit of two. As an independent exercise, add a randomized
+page-size test that compares the concatenated results with an ordered reference map.

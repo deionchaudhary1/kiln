@@ -386,6 +386,41 @@ void batch_reader_visibility() {
     CHECK(store.get("a") == "20");
 }
 
+void paged_scan() {
+    Temp temp;
+    const std::string binary("p\0x", 3);
+    {
+        kiln::Store store(temp.db());
+        CHECK(store.scan_page("", 1).rows.empty());
+        store.put_many({{"a", "0"}, {"p", ""}, {binary, "1"}, {"pz", "2"}, {"q", "3"}});
+        for (std::size_t n = 1; n <= 5; ++n) {
+            std::optional<std::string> cursor;
+            decltype(store.scan()) rows;
+            do {
+                auto page = store.scan_page("p", n, cursor);
+                CHECK(!page.rows.empty() && page.rows.size() <= n);
+                CHECK(!page.next || *page.next == page.rows.back().first);
+                CHECK(!cursor || *cursor < page.rows.front().first);
+                rows.insert(rows.end(), page.rows.begin(), page.rows.end());
+                cursor = page.next;
+            } while (cursor);
+            CHECK(rows == store.scan("p"));
+        }
+        CHECK(store.erase(binary));
+        store.put("pm", "late");
+        store.compact();
+    }
+    kiln::Store reopened(temp.db());
+    const auto page = reopened.scan_page("p", 2, binary);
+    CHECK(!page.next && page.rows.size() == 2 && page.rows.front().first == "pm");
+    CHECK(reopened.scan_page("p", 1, "pz").rows.empty());
+    const std::string large(8 * 1024 * 1024, 'x');
+    reopened.put("big1", large);
+    reopened.put("big2", large);
+    CHECK(reopened.scan_page("big", 2).next == "big1");
+    CHECK(reopened.scan_page("big", 2, "big1").rows.front().second == large);
+}
+
 int main() {
     const std::vector<std::pair<std::string, std::function<void()>>> tests{
         {"batch validation, binary values, replay and compaction", batch_validation_and_reopen},
@@ -394,6 +429,7 @@ int main() {
         {"mutations and reopen", mutations_and_reopen},
         {"binary values and validation", binary_and_validation},
         {"sorted prefix scans", sorted_prefix},
+        {"bounded prefix scans across deletes, compaction and reopen", paged_scan},
         {"exclusive ownership", locking},
         {"every incomplete tail boundary", all_truncated_tails},
         {"complete corrupt records fail closed", corrupt_records_fail_closed},

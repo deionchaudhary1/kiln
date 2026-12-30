@@ -58,6 +58,14 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.run_cli("put", "", "bad").returncode, 1)
         self.assertEqual(self.run_cli("unknown").returncode, 1)
 
+    def test_page_resume_and_limits(self):
+        self.assertEqual(self.run_cli("put-many", "a 1", "", "a 2", "b", "x", "y").returncode, 0)
+        self.assertEqual(self.run_cli("scan-page", "1", "a").stdout, '"a 1" ""\nNEXT "a 1"\n')
+        self.assertEqual(self.run_cli("scan-page", "1", "a", "a 1").stdout, '"a 2" "b"\n')
+        for bad in ["0", "-1", "4097", "1x", "18446744073709551616"]:
+            self.assertEqual(self.run_cli("scan-page", bad).returncode, 1)
+        self.assertEqual(self.run_cli("scan-page", "1", "a", "x").returncode, 1)
+
     def test_shell_quotes_errors_and_empty_values(self):
         result = subprocess.run(
             [BINARY, "--db", self.db, "shell"],
