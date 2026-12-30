@@ -39,7 +39,9 @@ There is no separate WAL. The append-only log is the authoritative database and 
 
 `put_many` holds the exclusive lock through encoding, synchronization and index publication. The outer frame uses the same 16-byte checksummed header with magic `KLB1`. Its payload concatenates 1–4,096 complete `KLN1` put records, including their headers, up to 16 MiB total. No count field is needed. Each indexed value points inside a member, so a lookup still reads and validates just one record. A scan under its shared lock sees the entire batch or the preceding state.
 
-Replay verifies the whole frame before decoding members. A partial outer frame at the tail is discarded in full. A malformed member inside a complete frame, nested batch, tombstone or excess member count fails the open. No partially built index becomes visible. Repeated keys resolve in input order. Invalid API requests fail before appending. A failed sync can leave the outcome uncertain and requires a reopen.
+The same writer accepts ordered mutations through `write_batch`. It chooses KLB1 for all puts and KLB2 when any delete is present. KLB2 permits both ordinary puts and value-free tombstones with the same size and count limits. Even a delete of an absent key is logged. Pre-KLB2 readers reject this new marker.
+
+Replay verifies the whole frame before decoding members. A partial outer frame at the tail is discarded in full. A malformed member inside a complete frame, nested batch, KLB1 tombstone or excess member count fails the open. No partially built index becomes visible. Repeated keys resolve in input order. Invalid API requests fail before appending. A failed sync can leave the outcome uncertain and requires a reopen.
 
 Statistics count each member as one record. Live bytes count the latest standalone records and exclude outer headers. Compaction emits ordinary `KLN1` puts and removes obsolete values and batch framing. The new reader accepts existing logs. Earlier readers reject `KLB1` as an unknown record.
 

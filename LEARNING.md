@@ -41,7 +41,7 @@ Choose one, write its correctness contract first, then implement and verify it:
 | Extension | Engineering question | Required evidence |
 | --- | --- | --- |
 | Deterministic I/O fault injection | What happens after a short write, disk-full error, failed sync, or failed rename? | Fail each boundary and compare recovered state with the documented allowed outcomes |
-| Mixed put and delete batches | How should repeated keys and tombstones interact during replay? | Compare the final map and every torn prefix against a reference transaction |
+| Conditional writes | Where would you check a precondition before appending? | Race two writers and show that only one succeeds |
 | Segmented logs | How do reads and recovery identify a value across multiple files? | Recovery and compaction tests across rotation boundaries and interrupted metadata updates |
 | Compare-and-swap | How do you support an atomic read-modify-write operation? | Contending threads cannot overwrite a value after its expected version changed |
 
@@ -81,3 +81,21 @@ Change the page size to one. Compare against `scan p` on an unchanged store.
 Then read `paged_scan` in the engine tests. Explain why two 8 MiB values need
 two pages even with a limit of two. As an independent exercise, add a randomized
 page-size test that compares the concatenated results with an ordered reference map.
+
+## Move a key in one durable write
+
+Predict the live keys and record count at each reopen. Use a new store after building the CLI.
+
+```sh
+work=$(mktemp -d)
+./build/kiln --db "$work" put queued:1 pending
+./build/kiln --db "$work" batch delete queued:1 put sent:1 ok delete missing put sent:1 ""
+./build/kiln --db "$work" scan ""
+./build/kiln --db "$work" stats
+./build/kiln --db "$work" compact
+./build/kiln --db "$work" stats
+```
+
+The scan returns only `"sent:1" ""`. All four operations were logged, including the absent delete. Compaction reduces five records to one. Trace `commit_batch` and `recover` in [store.cpp](src/store.cpp). Which lock prevents a reader from observing half a move? Which checksum covers all four members?
+
+Find `check_batch_tears` in [the engine tests](tests/store_test.cpp). Predict the state if the last byte is missing, then if it is present but flipped. The first case recovers only the pending key. The second must reject the corrupt log. Explain why a caller that loses the acknowledgement cannot assume either outcome.

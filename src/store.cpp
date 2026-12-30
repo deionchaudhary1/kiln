@@ -25,6 +25,12 @@ constexpr std::size_t header_size = 16;
 constexpr unsigned char put_op = 1;
 constexpr unsigned char delete_op = 2;
 
+// Borrow values from either public API without copying the input batch.
+const std::string* value_ptr(const std::string& value) { return &value; }
+const std::string* value_ptr(const std::optional<std::string>& value) {
+    return value ? &*value : nullptr;
+}
+
 [[noreturn]] void io_error(const std::string& operation) {
     throw std::system_error(errno, std::generic_category(), operation);
 }
@@ -181,8 +187,9 @@ void Store::recover() {
     while (offset < size) {
         if (size - offset < header_size) break;
         const auto header = read_at(data_fd_, header_size, offset);
-        const bool batch = header.substr(0, 4) == "KLB1";
-        if ((!batch && header.substr(0, 4) != "KLN1") || u32(header, 12) != crc32(header.substr(0, 12)))
+        const auto magic = header.substr(0, 4);
+        const bool batch = magic == "KLB1" || magic == "KLB2";
+        if ((!batch && magic != "KLN1") || u32(header, 12) != crc32(header.substr(0, 12)))
             corrupt(offset, "invalid header or header checksum");
         const auto length = u32(header, 4);
         if (length < (batch ? header_size + 6 : 6) || length > max_payload) corrupt(offset, "invalid payload length");
@@ -207,7 +214,7 @@ void Store::recover() {
                 if (n < 6 || n > length - pos) corrupt(member, "invalid batch member length");
                 const auto payload = body.substr(pos, n);
                 if (crc32(payload) != u32(inner, 8)) corrupt(member, "batch member checksum mismatch");
-                replay_record(member, payload, true);
+                replay_record(member, payload, magic == "KLB1");
                 pos += n;
             }
         }
@@ -239,6 +246,15 @@ Store::Entry Store::append(unsigned char operation, const std::string& key, cons
 }
 
 void Store::put_many(const std::vector<std::pair<std::string, std::string>>& pairs) {
+    commit_batch(pairs);
+}
+
+void Store::write_batch(const std::vector<Mutation>& mutations) {
+    commit_batch(mutations);
+}
+
+template<class Value>
+void Store::commit_batch(const std::vector<std::pair<std::string, Value>>& pairs) {
     std::unique_lock guard(mutex_);
     check_healthy();
     if (pairs.empty() || pairs.size() > max_batch)
@@ -246,18 +262,25 @@ void Store::put_many(const std::vector<std::pair<std::string, std::string>>& pai
     std::string body;
     std::vector<Entry> entries;
     entries.reserve(pairs.size());
-    for (const auto& [key, value] : pairs) {
-        const auto record = encode(put_op, key, value);
+    bool has_delete = false;
+    for (const auto& [key, item] : pairs) {
+        const auto* value = value_ptr(item);
+        if (!value) has_delete = true;
+        const auto record = value ? encode(put_op, key, *value) : encode(delete_op, key, "");
         if (record.size() > max_payload - body.size())
             throw std::invalid_argument("batch exceeds the 16 MiB encoded limit");
         const auto offset = log_bytes_ + header_size + body.size();
-        entries.push_back({offset + header_size + 5 + key.size(), static_cast<std::uint32_t>(value.size()),
+        entries.push_back({offset + header_size + 5 + key.size(), value ? static_cast<std::uint32_t>(value->size()) : 0U,
                            static_cast<std::uint32_t>(record.size())});
         body += record;
     }
-    persist(frame("KLB1", body), pairs.size());
+    persist(frame(has_delete ? "KLB2" : "KLB1", body), pairs.size());
     try {
-        for (std::size_t i = 0; i < pairs.size(); ++i) index_[pairs[i].first] = entries[i];
+        for (std::size_t i = 0; i < pairs.size(); ++i) {
+            const auto& [key, item] = pairs[i];
+            if (value_ptr(item)) index_[key] = entries[i];
+            else index_.erase(key);
+        }
     } catch (...) { poisoned_ = true; throw; }
 }
 

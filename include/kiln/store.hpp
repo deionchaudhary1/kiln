@@ -11,6 +11,9 @@
 
 namespace kiln {
 
+// A missing value deletes the key. An empty string stores a live value.
+using Mutation = std::pair<std::string, std::optional<std::string>>;
+
 struct ScanPage {
     std::vector<std::pair<std::string, std::string>> rows;
     // Resume strictly after this key. No snapshot is held between pages.
@@ -38,6 +41,7 @@ public:
     void put(const std::string& key, const std::string& value);
     // One synchronized all-or-none group. Duplicate keys take the last value.
     void put_many(const std::vector<std::pair<std::string, std::string>>& pairs);
+    void write_batch(const std::vector<Mutation>& mutations);
     std::optional<std::string> get(const std::string& key) const;
     bool erase(const std::string& key);
     std::vector<std::pair<std::string, std::string>> scan(const std::string& prefix = "") const;
@@ -64,6 +68,8 @@ private:
     bool poisoned_ = false;
 
     void recover();
+    template<class Value>
+    void commit_batch(const std::vector<std::pair<std::string, Value>>& pairs);
     void replay_record(std::uint64_t offset, const std::string& body, bool put_only);
     void persist(const std::string& bytes, std::size_t records);
     void check_healthy() const;

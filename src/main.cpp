@@ -14,6 +14,7 @@ void usage() {
               << "Usage: kiln --db DIRECTORY COMMAND [ARGUMENTS]\n\n"
               << "  put KEY VALUE   Persist a value (empty values allowed)\n"
               << "  put-many KEY VALUE [KEY VALUE ...]   Persist one atomic batch\n"
+              << "  batch (put KEY VALUE | delete KEY)...   Commit in order with one sync\n"
               << "  get KEY         Print a value; exit 2 if missing\n"
               << "  delete KEY      Persist a deletion; exit 2 if missing\n"
               << "  scan [PREFIX]   Print sorted, quoted key/value pairs\n"
@@ -32,6 +33,21 @@ int execute(kiln::Store& store, const std::vector<std::string>& args) {
         std::vector<std::pair<std::string, std::string>> pairs;
         for (std::size_t i = 1; i < args.size(); i += 2) pairs.emplace_back(args[i], args[i+1]);
         store.put_many(pairs);
+        std::cout << "OK\n";
+    } else if (command == "batch") {
+        std::vector<kiln::Mutation> changes;
+        for (std::size_t i = 1; i < args.size();) {
+            if (args[i] == "put" && args.size() - i >= 3) {
+                changes.emplace_back(args[i+1], args[i+2]);
+                i += 3;
+            } else if (args[i] == "delete" && args.size() - i >= 2) {
+                changes.emplace_back(args[i+1], std::nullopt);
+                i += 2;
+            } else {
+                throw std::invalid_argument("expected put KEY VALUE or delete KEY in batch");
+            }
+        }
+        store.write_batch(changes);
         std::cout << "OK\n";
     } else if (command == "get" && args.size() == 2) {
         const auto value = store.get(args[1]);

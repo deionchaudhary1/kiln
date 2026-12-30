@@ -102,6 +102,12 @@ class CliTests(unittest.TestCase):
         anchor = log.read_bytes()
         member = frame(b"KLN1", struct.pack("<BI", 1, 1) + b"kv")
         tombstone = frame(b"KLN1", struct.pack("<BI", 2, 1) + b"k")
+        # A valid outer checksum cannot legitimize a delete carrying a value.
+        bad_delete = frame(b"KLN1", struct.pack("<BI", 2, 1) + b"kv")
+        damaged = anchor + frame(b"KLB2", member + bad_delete)
+        log.write_bytes(damaged)
+        self.assertIn("invalid operation", self.run_cli("scan").stderr)
+        self.assertEqual(log.read_bytes(), damaged)
         for bad in (b"?", member[:-1], member[:-1]+b"x", tombstone,
                     frame(b"KLB1", member), member * 4096):
             with self.subTest(size=len(bad)):
@@ -111,6 +117,23 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("corrupt log", result.stderr)
                 self.assertEqual(log.read_bytes(), damaged)
+
+    def test_mixed_batch_after_kill_and_compaction(self):
+        self.assertEqual(self.run_cli("put-many", "old", "v", "live", "x").returncode, 0)
+        for tail in [("put", "a"), ("delete",), ("bad", "arg"), ("delete", "")]:
+            self.assertEqual(self.run_cli("batch", "delete", "old", *tail).returncode, 1)
+        self.assertEqual(self.run_cli("get", "old").stdout, "v\n")
+        child = self.start_shell()
+        command = 'batch delete old put old "" delete absent put live new delete live put "new key" delete'
+        self.assertEqual(self.exchange(child, command), "OK\n")
+        child.kill()
+        child.wait(timeout=5)
+        expected = '"new key" "delete"\n"old" ""\n'
+        self.assertEqual(self.run_cli("scan").stdout, expected)
+        self.assertIn("records: 8\n", self.run_cli("stats").stdout)
+        self.assertEqual(self.run_cli("compact").returncode, 0)
+        self.assertEqual(self.run_cli("scan").stdout, expected)
+        self.assertIn("records: 2\n", self.run_cli("stats").stdout)
 
     def test_batch_survives_kill_after_one_acknowledgement(self):
         self.assertEqual(self.run_cli("put-many", "a", "wrong", "orphan").returncode, 1)

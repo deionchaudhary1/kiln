@@ -329,7 +329,7 @@ void batch_validation_and_reopen() {
     CHECK(reopened.get(key) == value);
 }
 
-void batch_tears_and_corruption() {
+void check_batch_tears(bool mixed) {
     Temp temp;
     const auto log = temp.db() / "data.log";
     std::size_t base;
@@ -337,10 +337,11 @@ void batch_tears_and_corruption() {
         kiln::Store store(temp.db());
         store.put("a", "old");
         base = store.stats().log_bytes;
-        store.put_many({{"a", "new"}, {"b", "second"}, {"c", "third"}});
+        if (mixed) store.write_batch({{"a", std::nullopt}, {"b", "second"}, {"c", ""}});
+        else store.put_many({{"a", "new"}, {"b", "second"}, {"c", "third"}});
     }
     const auto full = bytes(log);
-    CHECK(full.substr(base, 4) == "KLB1");
+    CHECK(full.substr(base, 4) == (mixed ? "KLB2" : "KLB1"));
     for (std::size_t pos = base; pos < full.size(); ++pos) {
         write_bytes(log, full.substr(0, pos));
         {
@@ -359,7 +360,43 @@ void batch_tears_and_corruption() {
     }
     write_bytes(log, full);
     kiln::Store store(temp.db());
-    CHECK(store.get("a") == "new" && store.get("b") == "second" && store.get("c") == "third");
+    if (mixed) CHECK(!store.get("a") && store.get("b") == "second" && store.get("c") == "");
+    else CHECK(store.get("a") == "new" && store.get("b") == "second" && store.get("c") == "third");
+}
+
+void mixed_reference() {
+    Temp temp;
+    std::map<std::string, std::string> model;
+    std::mt19937 gen(579);
+    for (int epoch = 0; epoch < 6; ++epoch) {
+        kiln::Store store(temp.db());
+        const auto verify = [&] {
+            const auto rows = store.scan();
+            CHECK(rows == decltype(store.scan())(model.begin(), model.end()));
+        };
+        verify();
+        const auto size = store.stats().log_bytes;
+        throws([&] { store.write_batch({{"a", std::nullopt}, {"", "bad"}}); }, "empty");
+        CHECK(store.stats().log_bytes == size);
+        for (int step = 0; step < 10; ++step) {
+            std::vector<kiln::Mutation> edits;
+            for (int i = 0; i < 64; ++i) {
+                const std::string key(1, static_cast<char>(gen() % 32));
+                if (gen() % 3 == 0) {
+                    edits.emplace_back(key, std::nullopt);
+                    model.erase(key);
+                } else {
+                    const auto value = gen() % 2 ? std::to_string(gen()) : "";
+                    edits.emplace_back(key, value);
+                    model[key] = value;
+                }
+            }
+            store.write_batch(edits);
+            verify();
+        }
+        if (epoch % 2) store.compact();
+        verify();
+    }
 }
 
 void batch_reader_visibility() {
@@ -372,14 +409,16 @@ void batch_reader_visibility() {
         try {
             for (int i = 0; i < 1000; ++i) {
                 const auto rows = store.scan();
-                if (rows.size() != 2 || rows[0].second != rows[1].second) failed = true;
+                if (rows.size() != 2 || rows[0].second != rows[1].second ||
+                    rows[1].first != (std::stoi(rows[0].second) % 2 ? "c" : "b")) failed = true;
             }
         } catch (...) { failed = true; }
     });
     while (!ready) std::this_thread::yield();
     try {
         for (int i = 1; i <= 20; ++i)
-            store.put_many({{"a", std::to_string(i)}, {"b", std::to_string(i)}});
+            store.write_batch({{"a", std::to_string(i)}, {i % 2 ? "b" : "c", std::nullopt},
+                               {i % 2 ? "c" : "b", std::to_string(i)}});
     } catch (...) { failed = true; }
     reader.join();
     CHECK(!failed);
@@ -424,7 +463,9 @@ void paged_scan() {
 int main() {
     const std::vector<std::pair<std::string, std::function<void()>>> tests{
         {"batch validation, binary values, replay and compaction", batch_validation_and_reopen},
-        {"all batch truncations and byte flips", batch_tears_and_corruption},
+        {"all put batch truncations and byte flips", [] { check_batch_tears(false); }},
+        {"all mixed batch truncations and byte flips", [] { check_batch_tears(true); }},
+        {"mixed batches against ordered reference model", mixed_reference},
         {"batch visibility during concurrent scans", batch_reader_visibility},
         {"mutations and reopen", mutations_and_reopen},
         {"binary values and validation", binary_and_validation},

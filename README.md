@@ -33,7 +33,7 @@ Use a persistent database:
 
 In the shell, use double quotes for spaces or empty values. `quit` or EOF exits. The database directory is created automatically; its parent directory must already exist. A missing key returns exit code 2, errors return 1, and successful commands return 0. Shell errors are printed and the shell continues.
 
-## Atomic batch puts
+## Atomic batches
 
 ```sh
 ./build/kiln --db ./data put-many user:1 Ada user:2 Lin user:3 Jo
@@ -41,6 +41,8 @@ In the shell, use double quotes for spaces or empty values. `quit` or EOF exits.
 ```
 
 The C++ API accepts `store.put_many({{"a", "first"}, {"b", "second"}})`. One acknowledgement covers the entire batch. An interrupted final batch rolls back as a unit if its frame is incomplete. A complete corrupt frame stops recovery. Later entries win on repeated keys. Use 1 to 4,096 pairs with up to 16 MiB of encoded members. Single-key operations retain the original format. **Older binaries cannot open logs containing batch frames.**
+
+To move a key in one synchronized write, use `./build/kiln --db ./data batch delete queued:1 put sent:1 ok` or `store.write_batch({{"queued:1", std::nullopt}, {"sent:1", "ok"}})`. A delete of an absent key still appends a tombstone. An empty string stores a live value. This operation is unconditional, even if the source is missing. The same byte and operation limits apply. Put-only batches keep the KLB1 format. **Any batch containing a delete requires a KLB2-capable reader.**
 
 [Batch measurements](BENCHMARK.md#atomic-batch-throughput) compare the same 512 keys at three group sizes.
 
